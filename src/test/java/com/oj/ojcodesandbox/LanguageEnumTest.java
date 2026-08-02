@@ -15,7 +15,7 @@ class LanguageEnumTest {
         assertNotNull(java);
         assertEquals("Main.java", java.getSourceFileName());
         assertEquals("openjdk:8-alpine", java.getDockerImage());
-        assertEquals("javac -encoding utf-8 -d /app /code/Main.java", java.getCompileCmd());
+        assertEquals("javac -encoding utf-8 -d /app /code/*.java", java.getCompileCmd());
         assertEquals("java -cp /app Main", java.getRunCmd());
     }
 

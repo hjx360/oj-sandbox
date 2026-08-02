@@ -1,5 +1,6 @@
 package com.oj.ojcodesandbox;
 
+import cn.hutool.core.collection.CollectionUtil;
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.StrUtil;
 import com.github.dockerjava.api.DockerClient;
@@ -11,6 +12,7 @@ import com.github.dockerjava.core.command.ExecStartResultCallback;
 import com.oj.ojcodesandbox.config.DockerSandboxProperties;
 import com.oj.ojcodesandbox.enums.LanguageEnum;
 import com.oj.ojcodesandbox.util.DockerImageUtil;
+import com.oj.ojcodesandbox.model.CodeFile;
 import com.oj.ojcodesandbox.model.ExecuteCodeRequest;
 import com.oj.ojcodesandbox.model.ExecuteCodeResponse;
 import com.oj.ojcodesandbox.model.ExecuteMessage;
@@ -63,17 +65,16 @@ public class DockerCodeSandbox implements CodeSandbox {
         }
 
         DockerClient dockerClient = null;
-        File userCodeFile = null;
+        File baseDir = null;
         List<String> createdContainerIds = new ArrayList<>();
         try {
             dockerClient = DockerClientBuilder.getInstance().build();
 
-            // 1. 保存源码，并建立 src / build / in 三个隔离目录
-            userCodeFile = saveCodeToFile(executeCodeRequest.getCode(), languageEnum.getSourceFileName());
-            String baseDir = userCodeFile.getParentFile().getParentFile().getAbsolutePath();
-            String srcDir = userCodeFile.getParentFile().getAbsolutePath();
-            String buildDir = baseDir + File.separator + "build";
-            String inputDir = baseDir + File.separator + "in";
+            // 1. 保存源码（支持多文件），并建立 src / build / in 三个隔离目录
+            baseDir = saveCodeToFiles(executeCodeRequest, languageEnum.getSourceFileName());
+            String srcDir = baseDir.getAbsolutePath() + File.separator + "src";
+            String buildDir = baseDir.getAbsolutePath() + File.separator + "build";
+            String inputDir = baseDir.getAbsolutePath() + File.separator + "in";
 
             // 2. 确保镜像已存在（含镜像前缀解析）
             String dockerImage = DockerImageUtil.resolveImage(languageEnum.getDockerImage(),
@@ -127,30 +128,46 @@ public class DockerCodeSandbox implements CodeSandbox {
                     removeContainer(dockerClient, containerId);
                 }
             }
-            if (userCodeFile != null) {
-                deleteFile(userCodeFile);
+            if (baseDir != null) {
+                deleteFile(baseDir);
             }
         }
     }
 
     /**
-     * 1. 把用户代码保存为文件，并建立 src / build / in 目录
+     * 1. 保存源码并建立 src / build / in 三个隔离目录。支持一次提交多个文件（codeList），
+     * 否则回退为单个 code 文件。返回代码根目录（便于统一清理）。
      */
-    private File saveCodeToFile(String code, String sourceFileName) {
+    private File saveCodeToFiles(ExecuteCodeRequest executeCodeRequest, String fallbackFileName) {
         String userDir = System.getProperty("user.dir");
         String globalCodePathName = userDir + File.separator + GLOBAL_CODE_DIR_NAME;
         if (!FileUtil.exist(globalCodePathName)) {
             FileUtil.mkdir(globalCodePathName);
         }
-        String userCodeParentPath = globalCodePathName + File.separator + UUID.randomUUID();
-        String srcDirPath = userCodeParentPath + File.separator + "src";
-        String buildDirPath = userCodeParentPath + File.separator + "build";
-        String inputDirPath = userCodeParentPath + File.separator + "in";
-        FileUtil.mkdir(srcDirPath);
-        FileUtil.mkdir(buildDirPath);
-        FileUtil.mkdir(inputDirPath);
-        String userCodePath = srcDirPath + File.separator + sourceFileName;
-        return FileUtil.writeString(code, userCodePath, StandardCharsets.UTF_8);
+        File baseDir = new File(globalCodePathName + File.separator + UUID.randomUUID());
+        File srcDir = new File(baseDir, "src");
+        File buildDir = new File(baseDir, "build");
+        File inputDir = new File(baseDir, "in");
+        FileUtil.mkdir(srcDir.getAbsolutePath());
+        FileUtil.mkdir(buildDir.getAbsolutePath());
+        FileUtil.mkdir(inputDir.getAbsolutePath());
+
+        List<CodeFile> codeList = executeCodeRequest.getCodeList();
+        if (CollectionUtil.isNotEmpty(codeList)) {
+            for (CodeFile codeFile : codeList) {
+                // 只取文件名，防止路径穿越
+                String safeName = codeFile.getName() == null ? "" : new File(codeFile.getName()).getName();
+                if (StrUtil.isBlank(safeName)) {
+                    throw new RuntimeException("源码文件名不能为空");
+                }
+                FileUtil.writeString(codeFile.getContent(),
+                        new File(srcDir, safeName).getAbsolutePath(), StandardCharsets.UTF_8);
+            }
+        } else {
+            FileUtil.writeString(executeCodeRequest.getCode(),
+                    new File(srcDir, fallbackFileName).getAbsolutePath(), StandardCharsets.UTF_8);
+        }
+        return baseDir;
     }
 
     /**
@@ -191,7 +208,8 @@ public class DockerCodeSandbox implements CodeSandbox {
      * 4. 在容器内编译代码
      */
     private ExecuteMessage compileFile(DockerClient dockerClient, String containerId, String compileCmd) {
-        String[] cmdArray = compileCmd.split(" ");
+        // 用 sh -c 包裹，支持通配符（如 /code/*.java）展开
+        String[] cmdArray = new String[]{"sh", "-c", compileCmd};
         ExecCreateCmdResponse execCreateCmdResponse = dockerClient.execCreateCmd(containerId)
                 .withCmd(cmdArray)
                 .withEnv(Collections.singletonList("HOME=/tmp"))// 设置 HOME 环境变量
@@ -413,8 +431,7 @@ public class DockerCodeSandbox implements CodeSandbox {
     /**
      * 7. 删除代码目录
      */
-    private boolean deleteFile(File userCodeFile) {
-        File baseDir = userCodeFile.getParentFile().getParentFile();
+    private boolean deleteFile(File baseDir) {
         if (baseDir != null) {
             boolean del = FileUtil.del(baseDir.getAbsolutePath());
             System.out.println("删除代码目录" + (del ? "成功" : "失败"));

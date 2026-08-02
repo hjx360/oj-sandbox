@@ -9,7 +9,7 @@ public enum LanguageEnum {
 
     // 编译命令：源码在只读挂载的 /code，编译产物输出到 /app
     // 运行命令：程序本体，输入由沙箱通过 "程序 < /in/<i>.in" 重定向到 stdin
-    JAVA("java", "Main.java", "openjdk:8-alpine", "javac -encoding utf-8 -d /app /code/Main.java", "java -cp /app Main"),
+    JAVA("java", "Main.java", "openjdk:8-alpine", "javac -encoding utf-8 -d /app /code/*.java", "java -cp /app Main"),
     C("c", "Main.c", "gcc:latest", "gcc /code/Main.c -o /app/Main", "/app/Main"),
     CPP("cpp", "Main.cpp", "gcc:latest", "g++ /code/Main.cpp -o /app/Main", "/app/Main");
 
