@@ -48,6 +48,11 @@ public class DockerCodeSandbox implements CodeSandbox {
 
     private static final long TIME_OUT = 5000L;
 
+    /**
+     * 编译超时：与运行超时拆开，放宽以容纳重型头文件（如 bits/stdc++.h）在受限容器里的首次全量编译
+     */
+    private static final long COMPILE_TIME_OUT = 15000L;
+
     private static final long MEMORY_LIMIT = 100 * 1000 * 1000L;
 
     private static final String TMPFS_SIZE = "64M";
@@ -237,7 +242,7 @@ public class DockerCodeSandbox implements CodeSandbox {
         try {
             completed = dockerClient.execStartCmd(execId)
                     .exec(callback)
-                    .awaitCompletion(TIME_OUT, TimeUnit.MILLISECONDS);
+                    .awaitCompletion(COMPILE_TIME_OUT, TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             System.out.println("编译执行异常");
             throw new RuntimeException(e);
