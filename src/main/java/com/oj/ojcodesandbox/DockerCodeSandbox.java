@@ -8,11 +8,14 @@ import com.github.dockerjava.api.command.*;
 import com.github.dockerjava.api.model.*;
 import com.github.dockerjava.core.DockerClientBuilder;
 import com.github.dockerjava.core.command.ExecStartResultCallback;
+import com.oj.ojcodesandbox.config.DockerSandboxProperties;
 import com.oj.ojcodesandbox.enums.LanguageEnum;
+import com.oj.ojcodesandbox.util.DockerImageUtil;
 import com.oj.ojcodesandbox.model.ExecuteCodeRequest;
 import com.oj.ojcodesandbox.model.ExecuteCodeResponse;
 import com.oj.ojcodesandbox.model.ExecuteMessage;
 import com.oj.ojcodesandbox.model.JudgeInfo;
+import org.springframework.stereotype.Component;
 import org.springframework.util.StopWatch;
 
 import java.io.Closeable;
@@ -20,10 +23,8 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -32,7 +33,14 @@ import java.util.concurrent.TimeUnit;
  * 编译放在一个容器，每个测试用例单独用一个容器运行；输入通过 stdin 重定向注入。
  * 根文件系统只读，/app、/in 只读挂载，唯一可写目录是有容量上限的 /tmp tmpfs。
  */
+@Component
 public class DockerCodeSandbox implements CodeSandbox {
+
+    private final DockerSandboxProperties properties;
+
+    public DockerCodeSandbox(DockerSandboxProperties properties) {
+        this.properties = properties;
+    }
 
     private static final String GLOBAL_CODE_DIR_NAME = "tmpCode";
 
@@ -67,11 +75,13 @@ public class DockerCodeSandbox implements CodeSandbox {
             String buildDir = baseDir + File.separator + "build";
             String inputDir = baseDir + File.separator + "in";
 
-            // 2. 确保镜像已存在
-            ensureImage(dockerClient, languageEnum.getDockerImage());
+            // 2. 确保镜像已存在（含镜像前缀解析）
+            String dockerImage = DockerImageUtil.resolveImage(languageEnum.getDockerImage(),
+                    properties.getRegistry().getMirror());
+            ensureImage(dockerClient, dockerImage);
 
-            // 3. 编译容器：源码只读挂 /code，编译产物写 /app（宿主 build 目录）
-            String compileContainerId = createAndStartContainer(dockerClient, languageEnum.getDockerImage(),
+            // 3. 编译容器：镜像源码只读挂载到 /code，编译产物写 /app（宿主 build 目录）
+            String compileContainerId = createAndStartContainer(dockerClient, dockerImage,
                     new Bind(srcDir, new Volume("/code"), AccessMode.ro),
                     new Bind(buildDir, new Volume("/app")));
             createdContainerIds.add(compileContainerId);
@@ -92,7 +102,7 @@ public class DockerCodeSandbox implements CodeSandbox {
                 FileUtil.writeString(inputList.get(i), inputFilePath, StandardCharsets.UTF_8);
 
                 // 运行容器：build 与 in 目录均只读挂载
-                String runContainerId = createAndStartContainer(dockerClient, languageEnum.getDockerImage(),
+                String runContainerId = createAndStartContainer(dockerClient, dockerImage,
                         new Bind(buildDir, new Volume("/app"), AccessMode.ro),
                         new Bind(inputDir, new Volume("/in"), AccessMode.ro));
                 createdContainerIds.add(runContainerId);
@@ -147,34 +157,11 @@ public class DockerCodeSandbox implements CodeSandbox {
      * 2. 检查本地镜像，不存在则拉取
      */
     private void ensureImage(DockerClient dockerClient, String image) {
-        List<Image> imageList = dockerClient.listImagesCmd().withShowAll(true).exec();
-        boolean exists = imageList.stream()
-                .map(Image::getRepoTags)
-                .filter(Objects::nonNull)
-                .flatMap(Arrays::stream)
-                .anyMatch(tag -> tag.equals(image));
-        if (exists) {
+        if (DockerImageUtil.imageExists(dockerClient, image)) {
             System.out.println("镜像 " + image + " 已存在，跳过拉取");
             return;
         }
-        System.out.println("开始拉取镜像：" + image);
-        PullImageCmd pullImageCmd = dockerClient.pullImageCmd(image);
-        PullImageResultCallback pullImageResultCallback = new PullImageResultCallback() {
-            @Override
-            public void onNext(PullResponseItem item) {
-                System.out.println("下载镜像：" + item.getStatus());
-                super.onNext(item);
-            }
-        };
-        try {
-            pullImageCmd
-                    .exec(pullImageResultCallback)
-                    .awaitCompletion();
-        } catch (InterruptedException e) {
-            System.out.println("拉取镜像异常");
-            throw new RuntimeException(e);
-        }
-        System.out.println("镜像 " + image + " 拉取完成");
+        DockerImageUtil.pullWithTimeout(dockerClient, image, properties.getRegistry().getPullTimeout());
     }
 
     /**

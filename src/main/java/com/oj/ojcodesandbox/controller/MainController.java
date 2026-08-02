@@ -7,6 +7,7 @@ import com.oj.ojcodesandbox.enums.LanguageEnum;
 import com.oj.ojcodesandbox.model.ExecuteCodeRequest;
 import com.oj.ojcodesandbox.model.ExecuteCodeResponse;
 import com.oj.ojcodesandbox.model.JudgeInfo;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -18,6 +19,9 @@ import java.util.ArrayList;
 
 @RestController("/")
 public class MainController {
+
+    @Autowired
+    private CodeSandboxFactory codeSandboxFactory;
 
     // 定义鉴权请求头和密钥
     private static final String AUTH_REQUEST_HEADER = "auth";
@@ -60,7 +64,7 @@ public class MainController {
             return errorResponse;
         }
         // 根据语言分发到对应的代码沙箱
-        CodeSandbox codeSandbox = CodeSandboxFactory.newInstance(executeCodeRequest.getLanguage());
+        CodeSandbox codeSandbox = codeSandboxFactory.newInstance(executeCodeRequest.getLanguage());
         return codeSandbox.executeCode(executeCodeRequest);
     }
 }
